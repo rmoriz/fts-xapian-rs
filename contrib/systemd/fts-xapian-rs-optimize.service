@@ -1,0 +1,11 @@
+[Unit]
+Description=Drain fts-xapian-rs expunge queue (doveadm fts optimize)
+Documentation=https://github.com/rmoriz/fts-xapian-rs
+After=dovecot.service
+Requires=dovecot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/doveadm fts optimize -A
+Nice=10
+IOSchedulingClass=idle

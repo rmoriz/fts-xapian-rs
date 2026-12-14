@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fts-core",
+    "crates/xapian-index",
+    "crates/fts-xapian-rs",
+    "crates/dovecot-shim",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-2.1-only"

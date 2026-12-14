@@ -1,0 +1,21 @@
+body rechnung
+body invoice
+body facture
+body factura
+body "rechnung angebot"
+body "contrat client"
+subject angebot
+subject ärger
+subject "Rechnung 2026"
+header X-Spam-Flag YES
+header X-Spam-Score 9.0
+text rechnung
+body *rechnung*
+body rechnung*
+body angebot
+body "rechnung foo-bar"
+body zzznotpresentword
+not body rechnung
+text angebot
+text subject
+text content

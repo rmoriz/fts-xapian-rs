@@ -1,0 +1,13 @@
+[package]
+name = "xapian-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fts-core = { path = "../fts-core" }
+parking_lot = { version = "0.12", features = ["arc_lock"] }
+xapian-rusty = { path = "vendor/xapian-rusty" }
+
+[dev-dependencies]
+tempfile = "3"

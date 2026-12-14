@@ -1,0 +1,167 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch/tag cancels older runs of this workflow.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Install Xapian
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxapian-dev pkg-config build-essential
+      - name: Test
+        run: cargo test --workspace
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  e2e:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian13
+            image: fts-xapian-rs-dev
+            dockerfile: docker/Dockerfile
+          - distro: ubuntu2604
+            image: fts-xapian-rs-ubuntu-dev
+            dockerfile: docker/Dockerfile.ubuntu2604
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build dev image (${{ matrix.distro }})
+        run: docker build -f ${{ matrix.dockerfile }} -t ${{ matrix.image }} docker/
+      - name: E2E (Dovecot, ${{ matrix.distro }})
+        env:
+          E2E_IMAGE: ${{ matrix.image }}
+        run: ./tests/e2e.sh
+      - name: Differential test (FTS vs. Dovecot scan, ${{ matrix.distro }})
+        env:
+          E2E_IMAGE: ${{ matrix.image }}
+          DIFF_COUNT: 2000
+        run: ./tests/differential.sh
+
+  package:
+    needs: [test]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian13
+            dockerfile: docker/Dockerfile
+            arch: amd64
+            platform: linux/amd64
+          - distro: debian13
+            dockerfile: docker/Dockerfile
+            arch: arm64
+            platform: linux/arm64
+          - distro: ubuntu2604
+            dockerfile: docker/Dockerfile.ubuntu2604
+            arch: amd64
+            platform: linux/amd64
+          - distro: ubuntu2604
+            dockerfile: docker/Dockerfile.ubuntu2604
+            arch: arm64
+            platform: linux/arm64
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up QEMU
+        if: matrix.arch != 'amd64'
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v4
+      - name: Determine version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.1.0+git${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build dev image for ${{ matrix.platform }} (${{ matrix.distro }})
+        run: docker buildx build --platform ${{ matrix.platform }} -f ${{ matrix.dockerfile }} -t fts-xapian-rs-ci:${{ matrix.distro }} --load .
+      - name: Build plugin and Debian package
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} \
+            -v "$PWD":/work -w /work \
+            -e CARGO_TARGET_DIR=/tmp/target \
+            -e VERSION="${{ steps.version.outputs.version }}" \
+            fts-xapian-rs-ci:${{ matrix.distro }} bash packaging/build-deb.sh
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: fts-xapian-rs-${{ matrix.distro }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  rolling:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, e2e, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=rolling
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # Replace previous rolling assets so only the newest build remains.
+            gh release view "$tag" --json assets -q '.assets[].name' | while read -r name; do
+              [ -n "$name" ] && gh release delete-asset "$tag" "$name" --yes >/dev/null
+            done
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* \
+              --title "rolling release" \
+              --notes "Automated rolling build of \`main\` at $GITHUB_SHA."
+          fi
+          # Keep the rolling tag pointing at the commit that was built.
+          git tag -f "$tag" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$tag"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, e2e, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          generate_release_notes: true
